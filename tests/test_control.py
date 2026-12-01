@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import textwrap
 import math
 import os
 from pathlib import Path
@@ -140,6 +141,14 @@ class FakeHyprland:
                 return
         self.gestures.append(dict(fingers=fingers, direction=direction, mods=mods, where=where))
 
+    def unset(self, fingers, direction, where, mods=''):
+        """Like TrackpadGestures::removeGesture: the exact fingers, direction and modifiers, or an error."""
+        for g in self.gestures:
+            if (g['fingers'], g['direction'], g['mods']) == (fingers, direction, mods):
+                self.gestures.remove(g)
+                return
+        self.listed.append(f"{where}: hl.gesture: Can't remove a non-existent gesture")
+
     def run(self, register):
         r = subprocess.run(['lua', str(STUB), str(self.p['module'])], capture_output=True, text=True)
         for line in r.stdout.splitlines():
@@ -155,7 +164,11 @@ class FakeHyprland:
             m = GESTURE_LINE.match(line)
             if m and register:
                 body, where = m.groups()
-                self.add(int(re.search(r'fingers=(\d+)', body).group(1)), re.search(r'direction=(\w+)', body).group(1), where)
+                fingers, direction = int(re.search(r'fingers=(\d+)', body).group(1)), re.search(r'direction=(\w+)', body).group(1)
+                if 'action=unset' in body:
+                    self.unset(fingers, direction, where)
+                else:
+                    self.add(fingers, direction, where)
         if r.returncode:
             self.listed.append(r.stderr.strip())
 
@@ -1432,6 +1445,86 @@ class Refusals(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(control.refusals([line], p), [dict(line=line, previous=previous, new=new, ours=ours)])
         self.assertEqual(control.refusals(['input.lua:3: hl.gesture: invalid direction "sideways"'], p), [])
+
+
+class Omarchy46Swipes(unittest.TestCase):
+    """Omarchy 4.6 registers default swipes (default/hypr/gestures.lua) before the user's config.
+    Tricky Tiles unsets exactly the ones its own swipes cover, and only those that exist."""
+
+    GESTURES = textwrap.dedent('''\
+        -- Touchpad gestures.
+        --   hl.gesture({ fingers = 3, direction = "up", action = "unset" })
+        hl.gesture({ fingers = 3, direction = "left", action = function() hl.dispatch(hl.dsp.focus({ workspace = "r-1" })) end })
+        hl.gesture({ fingers = 3, direction = "right", action = function() hl.dispatch(hl.dsp.focus({ workspace = "r+1" })) end })
+        hl.gesture({ fingers = 3, direction = "up", action = "special", workspace_name = "qconsole" })
+        hl.gesture({ fingers = 3, direction = "down", action = function() hl.dispatch(hl.dsp.global("omarchy:menu.root")) end })
+        hl.gesture({ fingers = 4, direction = "left", action = function() hl.dispatch(hl.dsp.window.move({ workspace = "r-1" })) end })
+        hl.gesture({ fingers = 4, direction = "right", action = function() hl.dispatch(hl.dsp.window.move({ workspace = "r+1" })) end })
+        hl.gesture({ fingers = 4, direction = "down", action = "fullscreen" })
+    ''')
+    DEFAULTS = [(3, 'left'), (3, 'right'), (3, 'up'), (3, 'down'), (4, 'left'), (4, 'right'), (4, 'down')]
+
+    def setUp(self):
+        self.omarchy = Path(tempfile.mkdtemp())
+        (self.omarchy / 'default/hypr').mkdir(parents=True)
+        (self.omarchy / 'default/hypr/gestures.lua').write_text(self.GESTURES)
+        env = mock.patch.dict(os.environ, {'OMARCHY_PATH': str(self.omarchy)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.home = home_with()
+        self.p = control.paths(self.home)
+        where = str(self.omarchy / 'default/hypr/gestures.lua') + ':1'
+        self.hl = FakeHyprland(self.p, before=[(f, d, where) for f, d in self.DEFAULTS])
+
+    def main(self, *argv):
+        out = io.StringIO()
+        with mock.patch.object(control, 'paths', return_value=self.p), \
+                mock.patch.object(control, 'hypr', side_effect=self.hl), contextlib.redirect_stdout(out):
+            try:
+                control.main(list(argv))
+            except SystemExit:
+                pass
+        return json.loads(out.getvalue())
+
+    def swipes(self):
+        return sorted((g['fingers'], g['direction'], 'ours' if str(self.p['module']) in g['where'] else 'omarchy')
+                      for g in self.hl.gestures)
+
+    def test_three_finger_step_swipes_replace_omarchys(self):
+        self.main('install')
+        for k, v in (('tracking', 'step'), ('swipe_horizontal', 'windows'), ('swipe_vertical', 'workspaces'), ('swipes', 'true')):
+            r = self.main('set', k, v)
+            self.assertTrue(r['ok'], r.get('error'))
+        self.assertEqual(r['skipped'], [])
+        self.assertEqual(self.hl.listed, [])
+        self.assertEqual(self.swipes(), [(3, 'down', 'ours'), (3, 'left', 'ours'), (3, 'right', 'ours'), (3, 'up', 'ours'),
+                                         (4, 'down', 'omarchy'), (4, 'left', 'omarchy'), (4, 'right', 'omarchy')])
+
+    def test_follow_swipes_unset_both_sides_and_keep_the_rest(self):
+        self.main('install')
+        for k, v in (('swipe_horizontal', 'windows'), ('swipe_vertical', 'off'), ('swipes', 'true')):
+            r = self.main('set', k, v)
+            self.assertTrue(r['ok'], r.get('error'))
+        self.assertEqual(self.hl.listed, [])
+        self.assertIn((3, 'horizontal', 'ours'), self.swipes())
+        self.assertNotIn((3, 'left', 'omarchy'), self.swipes())
+        self.assertIn((3, 'up', 'omarchy'), self.swipes())   # the Quake console swipe stays
+
+    def test_four_fingers_never_unsets_a_swipe_omarchy_lacks(self):
+        self.main('install')
+        for k, v in (('fingers', '4'), ('tracking', 'step'), ('swipe_horizontal', 'windows'), ('swipe_vertical', 'workspaces'), ('swipes', 'true')):
+            r = self.main('set', k, v)
+            self.assertTrue(r['ok'], r.get('error'))
+        self.assertEqual(self.hl.listed, [])   # no "Can't remove a non-existent gesture" for 4-finger up
+        self.assertEqual([s for s in self.swipes() if s[0] == 4], [(4, 'down', 'ours'), (4, 'left', 'ours'), (4, 'right', 'ours'), (4, 'up', 'ours')])
+
+    def test_nothing_unset_without_omarchys_file(self):
+        (self.omarchy / 'default/hypr/gestures.lua').unlink()
+        self.hl.before = []
+        self.main('install')
+        self.main('set', 'swipes', 'true')
+        self.assertFalse(any('action=unset' in ' '.join(map(str, c)) for c in self.hl.calls))
+        self.assertEqual(self.hl.listed, [])
 
 
 class ConfigErrors(unittest.TestCase):

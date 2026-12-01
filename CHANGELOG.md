@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (1.0.4)
+
+Omarchy 4.6 support; 4.5 and 4.0.6 keep working as before.
+
+- Omarchy 4.6 adds default touchpad swipes (three fingers: workspaces, the Quake console, the
+  menu; four fingers: move the window, fullscreen), registered before your config. Hyprland
+  refuses a later swipe on the same fingers and direction, so every Tricky Tiles swipe was left
+  out. Tricky Tiles now reads which swipes Omarchy set (`default/hypr/gestures.lua`) and unsets
+  only the ones its own swipes cover, right before adding them. The rest of Omarchy's swipes
+  stay, and none is unset when Tricky Tiles' swipes are off or `omarchy_default_gestures = false`.
+- If you replaced one of Omarchy's swipes with your own on the same fingers and direction,
+  Tricky Tiles' swipe there replaces yours while its swipes are on.
+
 ## 1.0.3 (2026-11-05)
 
 Omarchy 4.5 support; Omarchy 4.0.6 keeps working as before.

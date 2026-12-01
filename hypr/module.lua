@@ -164,12 +164,48 @@ TT.workspace_step = workspace_step
 -- config error naming this file. The helper reads those errors after a reload, puts
 -- the refused directions in g.skip and reloads once more, so they are left to the
 -- user's config and no error remains.
+-- Omarchy 4.6 registers its own default swipes (default/hypr/gestures.lua) before the
+-- user's config, so they would shadow every Tricky Tiles swipe on the same fingers. When
+-- they are on, read which finger/direction pairs that file sets and unset each one that a
+-- swipe of ours covers, just before registering ours. Only pairs Omarchy really set are
+-- unset: Hyprland logs an error for unsetting a swipe that isn't there. Omarchy 4.5 has no
+-- such file, and `omarchy_default_gestures = false` in hyprland.lua turns them all off.
+local COVERS = { left = { "left", "horizontal" }, right = { "right", "horizontal" },
+  up = { "up", "vertical" }, down = { "down", "vertical" },
+  horizontal = { "left", "right", "horizontal" }, vertical = { "up", "down", "vertical" } }
+
+function TT.omarchy_swipes()
+  local pairs_set = {}
+  if _G.omarchy_default_gestures == false then return pairs_set end
+  local file = io.open((os.getenv("OMARCHY_PATH") or "/usr/share/omarchy") .. "/default/hypr/gestures.lua")
+  if not file then return pairs_set end
+  for line in file:lines() do
+    local code = line:gsub("%-%-.*$", "")
+    if code:find("hl%.gesture%s*%(") and not code:find('action%s*=%s*"unset"') then
+      local fingers = tonumber(code:match("fingers%s*=%s*(%d+)"))
+      local direction = code:match('direction%s*=%s*"(%a+)"')
+      local mods = code:match("mods%s*=")
+      if fingers and direction and not mods then pairs_set[fingers .. ":" .. direction] = true end
+    end
+  end
+  file:close()
+  return pairs_set
+end
+
 function TT.register(g)
   if not g.enabled then return end
   local f = g.fingers
   local skip = g.skip or {}
+  local omarchy = TT.omarchy_swipes()
   local function gesture(spec)
-    if not skip[spec.direction] then hl.gesture(spec) end
+    if skip[spec.direction] then return end
+    for _, d in ipairs(COVERS[spec.direction] or { spec.direction }) do
+      if omarchy[f .. ":" .. d] then
+        omarchy[f .. ":" .. d] = nil
+        hl.gesture({ fingers = f, direction = d, action = "unset" })
+      end
+    end
+    hl.gesture(spec)
   end
   if g.tracking == "follow" then
     -- Leave the user's own swipe tuning alone when all of ours are skipped.
