@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (1.0.4)
+## 1.0.4 (2026-12-01)
 
 Omarchy 4.6 support; 4.5 and 4.0.6 keep working as before.
 
