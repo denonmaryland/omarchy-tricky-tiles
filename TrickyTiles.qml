@@ -445,11 +445,15 @@ Panel {
   Process { id: clipProc }
   Process {
     id: pasteProc
-    command: ["wl-paste", "--no-newline", "--type", "text"]   // text only, never an image
+    // Text only, never an image. A share code is under 20 characters, so read at
+    // most 65 bytes and give up after 2 s: a huge or never-ending clipboard from
+    // another app can't fill the shell's memory or leave Paste hanging.
+    command: ["sh", "-c", "timeout 2 wl-paste --no-newline --type text | head -c 65"]
     stdout: StdioCollector {
       onStreamFinished: {
-        // Same pattern as CODE_RE in helpers/control.py.
-        const pasted = (text || "").trim()
+        // Same pattern as CODE_RE in helpers/control.py. Over 64 bytes is never a code.
+        const raw = text || ""
+        const pasted = raw.length > 64 ? "" : raw.trim()
         if (/^TT1-\d{2,3}-\d{1,2}-\d{1,3}-[01]$/.test(pasted)) { root.send(["import", pasted]); root.notice = "Applied " + pasted; root.playPreview() }
         else root.notice = "The clipboard has no Tricky Tiles code"
       }

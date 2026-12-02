@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.5 (2026-12-01)
+
+- Paste in the panel now reads at most 65 bytes from the clipboard and gives up after
+  2 seconds. A share code is under 20 characters, so codes paste as before, but a huge or
+  never-ending clipboard from another app can no longer fill the shell's memory. Found in
+  the Omarchy plugin marketplace review.
+
 ## 1.0.4 (2026-12-01)
 
 Omarchy 4.6 support; 4.5 and 4.0.6 keep working as before.

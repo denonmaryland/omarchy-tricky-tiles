@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -279,6 +280,37 @@ class Codes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 control.decode(bad)
         self.assertEqual(control.decode('TT1-999-99-100-0')['duration'], 500)
+
+
+class PasteLimit(unittest.TestCase):
+    """The panel's Paste reads the clipboard into the shell. It must take at most 65 bytes and
+    give up after 2 s, whatever another app offers. Runs the panel's own command against a
+    stand-in wl-paste; the real clipboard is never read."""
+
+    def run_paste(self, fake):
+        qml = (ROOT / 'TrickyTiles.qml').read_text()
+        block = qml[qml.index('id: pasteProc'):]
+        command = json.loads(re.search(r'command: (\[.*?\])', block).group(1))
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'wl-paste').write_text('#!/bin/sh\n' + fake + '\n')
+            os.chmod(Path(d, 'wl-paste'), 0o755)
+            env = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'])
+            out = subprocess.run(command, env=env, capture_output=True, timeout=10).stdout
+        # The panel's rule: over 64 bytes is never a code.
+        return out, len(out) <= 64 and control.CODE_RE.match(out.decode().strip()) is not None
+
+    def test_a_code_still_pastes(self):
+        self.assertEqual(self.run_paste("printf %s 'TT1-290-15-30-1'"), (b'TT1-290-15-30-1', True))
+
+    def test_huge_or_endless_clipboard_is_cut_off(self):
+        for fake in ('head -c 50000000 /dev/zero', 'exec yes TT1-290-15-30-1'):
+            out, ok = self.run_paste(fake)
+            self.assertEqual((len(out), ok), (65, False))
+
+    def test_a_stuck_clipboard_gives_up(self):
+        start = time.monotonic()
+        self.assertEqual(self.run_paste('exec sleep 30'), (b'', False))
+        self.assertLess(time.monotonic() - start, 4)
 
 
 class Module(unittest.TestCase):
